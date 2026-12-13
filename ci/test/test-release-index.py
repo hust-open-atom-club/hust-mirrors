@@ -67,6 +67,28 @@ class ReleaseIndexTest(unittest.TestCase):
             ["duplicate.iso", "other.iso"],
         )
 
+    def test_missing_symlink_target_falls_back_to_next_root(self):
+        stale = self.first / "fallback.iso"
+        try:
+            stale.symlink_to(self.first / "removed.iso")
+            (self.first / "missing.iso").symlink_to(self.first / "also-removed.iso")
+        except OSError as error:
+            if os.name == "nt" and getattr(error, "winerror", None) == 1314:
+                self.skipTest("Creating symlinks requires Windows Developer Mode or elevation")
+            raise
+        self.put_image(self.second, "fallback.iso", 300)
+        self.put_image(self.first, "older.iso", 100)
+        for take in (1, -1):
+            with self.subTest(take=take):
+                result = self.generate(FIRST_SECTION.replace("take=3", f"take={take}"))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                entries = json.loads(self.output.read_text(encoding="utf-8"))
+                paths = [entry["path"] for entry in entries]
+                if take == 1:
+                    self.assertEqual(paths, ["fallback.iso"])
+                else:
+                    self.assertCountEqual(paths, ["older.iso", "fallback.iso"])
+
     def test_invalid_later_section_preserves_previous_output(self):
         self.put_image(self.first, "existing.iso", 100)
         previous = b'[{"path": "last-run.iso"}]'

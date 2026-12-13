@@ -39,15 +39,21 @@ def collect_releases(config, mirror_dirs):
         for mirror_dir in mirror_dirs:
             for path in glob(options["path"], root_dir=mirror_dir, recursive=True):
                 relative_path = Path(path).as_posix()
-                if relative_path not in matches and relative_path not in published_paths:
-                    match = expression.match(relative_path)
-                    if match:
-                        matches[relative_path] = (mirror_dir / path, match)
+                if relative_path in matches or relative_path in published_paths:
+                    continue
+                match = expression.match(relative_path)
+                if not match:
+                    continue
+                try:
+                    modified_at = (mirror_dir / path).stat().st_mtime_ns
+                except FileNotFoundError:
+                    # An expired symlink or removed file must not shadow later roots.
+                    continue
+                matches[relative_path] = (modified_at, match)
 
         paths = matches.keys()
         if take != -1:
-            paths = sorted(paths, key=lambda path: (-matches[path][0].stat().st_mtime_ns, path))
-            paths = paths[:take]
+            paths = sorted(paths, key=lambda path: (-matches[path][0], path))[:take]
 
         for path in paths:
             _, match = matches[path]
