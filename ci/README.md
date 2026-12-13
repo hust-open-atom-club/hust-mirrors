@@ -11,3 +11,4 @@ Use `crontab -e` to configure crontab.
 ### Substitution   
 Replace all path begin with /path/to to real absolute path.  
 
+For releases.json, pass mirror roots in priority order. When a path appears in multiple roots, the first root supplies the file and its modification time. Entries limited by take are sorted by newest file first, with equal times ordered by path. If configuration sections select the same path, the first section that emits it wins.
