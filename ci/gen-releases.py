@@ -3,72 +3,103 @@
 
 from configparser import ConfigParser
 from glob import glob
-import re, sys, os, json
-
-config = ConfigParser()
-
-script_path = os.path.dirname(os.path.realpath(__file__))
-config.read(script_path + "/releases.conf", encoding="utf-8")
-mirror_dirs = sys.argv[1:-1]
-output_file = sys.argv[-1]
-
-result = []
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+from tempfile import NamedTemporaryFile
 
 
-def get_compare_file_key(f: str):
-    for mirror_dir in mirror_dirs:
-        _f = os.path.join(mirror_dir, f)
-        f = _f if os.path.exists(_f) else f
-    if not os.path.exists(f):
-        return 0
-    return os.path.getmtime(f)
+def collect_releases(config, mirror_dirs):
+    result = []
+    published_paths = set()
+
+    for section in config.sections():
+        options = config[section]
+        release_name = options.get("name", section)
+        expression = re.compile(options["exp"])
+        groups = {
+            field: options.getint(field)
+            for field in ("release", "version", "variant")
+            if field in options
+        }
+        take = options.getint("take", -1)
+        if take < -1:
+            raise ValueError(f"{section}: take must be -1 or non-negative")
+        for field, index in groups.items():
+            if not 0 <= index <= expression.groups:
+                raise ValueError(f"{section}: invalid capture group for {field}: {index}")
+        description = options.get("description")
+        print(f"Generating {release_name} with {expression.pattern}", file=sys.stderr)
+
+        # The first mirror root wins for a relative download path.
+        matches = {}
+        for mirror_dir in mirror_dirs:
+            for path in glob(options["path"], root_dir=mirror_dir, recursive=True):
+                relative_path = Path(path).as_posix()
+                if relative_path in matches or relative_path in published_paths:
+                    continue
+                match = expression.match(relative_path)
+                if not match:
+                    continue
+                try:
+                    modified_at = (mirror_dir / path).stat().st_mtime_ns
+                except FileNotFoundError:
+                    # An expired symlink or removed file must not shadow later roots.
+                    continue
+                matches[relative_path] = (modified_at, match)
+
+        paths = matches.keys()
+        if take != -1:
+            paths = sorted(paths, key=lambda path: (-matches[path][0], path))[:take]
+
+        for path in paths:
+            _, match = matches[path]
+            entry = {"release": release_name, "path": path, "description": description}
+            entry.update({field: match.group(index) for field, index in groups.items()})
+            result.append({key: value for key, value in entry.items() if value is not None})
+            published_paths.add(path)
+
+    return result
 
 
-for sec in config.sections():
-    release_sec = config[sec]["name"] if "name" in config[sec] else sec
-    exp = config[sec]["exp"]
-    release_pos = int(config[sec]["release"]) if "release" in config[sec] else -1
-    version_pos = int(config[sec]["version"]) if "version" in config[sec] else -1
-    variant_pos = int(config[sec]["variant"]) if "variant" in config[sec] else -1
-    take_count = int(config[sec]["take"]) if "take" in config[sec] else -1
-    description = config[sec]["description"] if "description" in config[sec] else None
+def publish_releases(output_path, releases):
+    try:
+        mode = stat.S_IMODE(output_path.stat().st_mode)
+    except FileNotFoundError:
+        mode = 0o644
 
-    print("Generating " + release_sec + " with " + exp, file=sys.stderr)
+    with NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=output_path.parent,
+        prefix=f".{output_path.name}.", delete=False,
+    ) as temporary:
+        temporary_path = Path(temporary.name)
+        try:
+            json.dump(releases, temporary)
+            temporary.flush()
+            os.fsync(temporary.fileno())
+            os.chmod(temporary_path, mode)
+            temporary.close()
+            os.replace(temporary_path, output_path)
+        finally:
+            temporary.close()
+            temporary_path.unlink(missing_ok=True)
 
-    # get all directories and files under mirror_dir
-    # and filter out the ones that match the regex
-    files = []
-    for mirror_dir in mirror_dirs:
-        files.extend(
-            list(glob(config[sec]["path"], root_dir=mirror_dir, recursive=True))
-        )
 
-    if take_count != -1:
-        # order files by date
-        files.sort(key=get_compare_file_key, reverse=True)
+def main():
+    if len(sys.argv) < 3:
+        raise SystemExit(f"Usage: {sys.argv[0]} <mirror_dir> [<mirror_dir> ...] <output_file>")
 
-    count = 0
-    for file in files:
-        release = release_sec
-        version = ""
-        variant = ""
-        matches = re.match(exp, file)
-        if matches:
-            release = matches.group(release_pos) if release_pos != -1 else release_sec
-            version = matches.group(version_pos) if version_pos != -1 else None
-            variant = matches.group(variant_pos) if variant_pos != -1 else None
-            d = {
-                "release": release,
-                "version": version,
-                "variant": variant,
-                "path": file,
-                "description": description,
-            }
-            d = {k: v for k, v in d.items() if v is not None}
-            result.append(d)
-            count += 1
-            if take_count != -1 and count >= take_count:
-                break
+    config_path = Path(__file__).resolve().with_name("releases.conf")
+    config = ConfigParser()
+    with config_path.open(encoding="utf-8") as source:
+        config.read_file(source)
 
-    with open(output_file, "w") as f:
-        f.write(json.dumps(result))
+    mirror_dirs = [Path(path) for path in sys.argv[1:-1]]
+    publish_releases(Path(sys.argv[-1]), collect_releases(config, mirror_dirs))
+
+
+if __name__ == "__main__":
+    main()

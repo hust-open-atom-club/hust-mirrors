@@ -17,3 +17,5 @@ jobs:
         run: python scripts/parser.py -t -v
       - name: Test release configuration
         run: python3 ci/test/test-releases-conf.py
+      - name: Test release index generation
+        run: python3 ci/test/test-release-index.py

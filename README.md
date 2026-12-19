@@ -39,7 +39,19 @@ docker run --rm -p 8080:80 hust-mirrors:local
 
 打开 `http://localhost:8080` 即可访问。网站配置（如 `mirrors.config.js`、`meta.config.ts` 和 `docusaurus.config.js`）在构建时写入静态文件，修改后需要重新构建镜像；运行时环境变量不会改变这些配置。
 
-镜像只包含网站与文档，不包含镜像仓库数据、同步服务、CGit 服务或自动生成的 CLI。首页和下载页使用的 `/status.json`、`/releases.json` 需要由部署环境提供，可以将实际文件只读挂载到 `/usr/share/nginx/html/status.json` 和 `/usr/share/nginx/html/releases.json`，或在前置反向代理中配置对应路由。不要挂载整个 `/usr/share/nginx/html`，否则会覆盖镜像内的网站文件。
+镜像只包含网站与文档，不包含镜像仓库数据、同步服务、CGit 服务或自动生成的 CLI。首页和下载页使用的 `/status.json` 和 `/releases.json` 由部署环境提供。
+
+将包含这两个文件的宿主机目录只读挂载到 `/var/lib/hust-mirrors-data`，例如：
+
+```bash
+docker run --rm -p 8080:80 \
+  --mount type=bind,source=/path/to/mirror-data,target=/var/lib/hust-mirrors-data,readonly \
+  hust-mirrors:local
+```
+
+更新索引时，在已挂载的宿主机目录内替换 JSON 文件。Nginx 会在后续请求中按文件名读取新版本。如果原来使用单文件挂载，请改用目录挂载并重建容器。单文件挂载会在原子替换后继续指向旧文件。
+
+也可以在前置反向代理中配置这两个路由。容器的网站文件位于 `/usr/share/nginx/html`，静态数据目录独立于网站目录。
 
 ### 手动发布到 GHCR
 
