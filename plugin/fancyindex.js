@@ -1,46 +1,36 @@
 // @ts-check
-const fs = require('fs/promises')
-var crypto = require('crypto');
-var uglify = require("uglify-js");
-
-/** @param {string} scriptStr */
-function getFileName(scriptStr) {
-  var hash = crypto.createHash('md5').update(scriptStr).digest('hex').substring(0, 8);
-  return "fancyindex." + hash + ".js";
-}
+const { loadPage } = require('./postbuild');
 
 /** @type {import('@docusaurus/types').Plugin} */
 const fancyindexPlugin = {
   name: 'fancyindex-processor',
-  postBuild: async (props) => {
-    const dir = props.outDir + '/fancyindex';
-    const inputFile = dir + '/index.html';
-    const outputHeader = dir + '/header.html';
-    const outputFooter = dir + '/footer.html';
-    const tag = "<!-- fancyindex -->";
-    const content = await fs.readFile(inputFile, 'utf-8');
-    const files = content.split(tag);
-    if (files.length != 2) console.error("fancyindex: multiple or no tag found");
-    let header = files[0];
-    // remove language select
-    header = header.replace(/<div class="navbar__item dropdown dropdown--hoverable dropdown--right">.+?<\/div>/, "");
-    header = header.replace(/<link rel="preload".+?>/g, "");
-    header = header.replace(/<script src=.+?><\/script>/g, "");
-    await fs.writeFile(outputHeader, header);
-    // remove script
-    let footer = files[1];
-    // gen script file
-    const srcfile = `${props.siteDir}/src/pages/fancyindex/_client.js`;
-    const srcScript = uglify.minify(await fs.readFile(srcfile, 'utf-8')).code;
-    const genFilename = getFileName(srcScript);
-    const filename = `${dir}/${genFilename}`;
-    await fs.writeFile(filename, srcScript);
-    footer = footer.replace("__REPLACE_SCRIPT__", `/fancyindex/${genFilename}`);
-    // remove other script tag 
-    footer = footer.replace(/<script src=".+"><\/script>/g, '');
-    await fs.writeFile(outputFooter, footer);
-    await fs.rm(inputFile);
+  async postBuild({ outDir, siteDir }) {
+    const { dom, document, asset, publish } = await loadPage('fancyindex', `${outDir}/fancyindex`);
+    const walker = document.createTreeWalker(document, dom.window.NodeFilter.SHOW_COMMENT);
+    const markers = [];
+    while (walker.nextNode()) {
+      if (walker.currentNode.nodeValue?.trim() === 'fancyindex') markers.push(walker.currentNode);
+    }
+    if (markers.length !== 1 || !document.body.contains(markers[0])) {
+      throw new Error(`fancyindex: expected one <!-- fancyindex --> in body, found ${markers.length}`);
+    }
+    const scripts = document.querySelectorAll('script[src="__REPLACE_SCRIPT__"]');
+    if (scripts.length !== 1 || !document.body.contains(scripts[0])) {
+      throw new Error('fancyindex: expected one __REPLACE_SCRIPT__ script in body');
+    }
+    const client = scripts[0];
+    document.querySelectorAll('link[rel~="preload"], script[src]').forEach(node => {
+      if (node !== client) node.remove();
+    });
+    const src = await asset(`${siteDir}/src/pages/fancyindex/_client.js`, 'js');
+    client.setAttribute('src', src);
+    markers[0].nodeValue = ' fancyindex ';
+    const html = dom.serialize();
+    const parts = html.split('<!-- fancyindex -->');
+    if (parts.length !== 2 || !parts[1].includes(`src="${src}"`) || html.includes('__REPLACE_SCRIPT__')) {
+      throw new Error('fancyindex: invalid split or missing client script after marker');
+    }
+    await publish({ 'header.html': parts[0], 'footer.html': parts[1] });
   },
-}
-
+};
 module.exports = () => fancyindexPlugin;

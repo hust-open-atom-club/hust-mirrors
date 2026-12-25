@@ -1,77 +1,26 @@
 // @ts-check
-const fs = require('fs/promises')
-const { JSDOM } = require('jsdom');
-var crypto = require('crypto');
-var uglify = require("uglify-js");
-
-/** @param {string} scriptStr */
-function getFileName(scriptStr, ext = ".js") {
-  var hash = crypto.createHash('md5').update(scriptStr).digest('hex').substring(0, 8);
-  return "cgit." + hash + ext;
-}
+const fs = require('node:fs/promises');
+const { loadPage } = require('./postbuild');
 
 /** @type {import('@docusaurus/types').Plugin} */
-const fancyindexPlugin = {
+const cgitPlugin = {
   name: 'cgit-processor',
-  postBuild: async (props) => {
-    const dir = props.outDir + '/cgit';
-    const inputFile = dir + '/index.html';
-
-    const srcDir = `${props.siteDir}/src/pages/cgit`;
-    const srcClientJsFile = `${srcDir}/_client.js`;
-    const srcHeadHtmlFile = `${srcDir}/_head.html`;
-    const srcCgitCssFile = `${srcDir}/_cgit.css`;
-
-    const outputHeadFile = dir + '/head.html';
-    const outputHeaderFile = dir + '/header.html';
-    const outputFooterFile = dir + '/footer.html';
-
-    let outputHead = "", outputHeader = "", outputFooter = "";
-
-
-    const dom = await JSDOM.fromFile(inputFile);
-    const document = dom.window.document;
-
-    outputHead += await fs.readFile(srcHeadHtmlFile, 'utf-8');
-
-    // get link to stylesheet in head
-    document.head.querySelectorAll('link[rel="stylesheet"]').forEach((el) => {
-      outputHead += el.outerHTML;
+  async postBuild({ outDir, siteDir }) {
+    const { document, styles, asset, publish } = await loadPage('cgit', `${outDir}/cgit`);
+    const src = `${siteDir}/src/pages/cgit`;
+    const head = await fs.readFile(`${src}/_head.html`, 'utf8');
+    if (!head.trim()) throw new Error('cgit: empty _head.html');
+    const nav = document.body.querySelector('nav.navbar') ?? document.body.querySelector('nav');
+    const footers = document.body.querySelectorAll('footer');
+    if (footers.length !== 1) throw new Error(`cgit: expected one footer, found ${footers.length}`);
+    const init = document.body.querySelector('script:not([src]):not([type]), script[type="text/javascript"]:not([src])');
+    const css = await asset(`${src}/_cgit.css`, 'css');
+    const js = await asset(`${src}/_client.js`, 'js');
+    await publish({
+      'head.html': head + styles.map(link => link.outerHTML).join('') + `<link rel="stylesheet" href="${css}">`,
+      'header.html': nav?.outerHTML ?? '',
+      'footer.html': footers[0].outerHTML + (init?.outerHTML ?? '') + `<script defer src="${js}"></script>`,
     });
-
-    const cssCode = await fs.readFile(srcCgitCssFile, 'utf-8');
-    const cssFile = getFileName(cssCode, ".css");
-    outputHead += `<link rel="stylesheet" href="/cgit/${cssFile}">`;
-
-    const nav = document.body.querySelector("nav");
-    nav?.querySelector(".navbar__item.dropdown.dropdown--hoverable.dropdown--right")?.remove();
-    if (nav) {
-      outputHeader += nav.outerHTML;
-    }
-
-    const footer = document.body.querySelector("footer");
-    if (footer) {
-      outputFooter += footer.outerHTML;
-    }
-
-    const jsCode = uglify.minify(await fs.readFile(srcClientJsFile, 'utf-8')).code;
-    const jsFileName = getFileName(jsCode);
-
-    const bodyScript = document.body.querySelector('script');
-
-    if (bodyScript) {
-      outputFooter += bodyScript.outerHTML;
-    }
-
-    outputFooter += `<script defer src="/cgit/${jsFileName}"></script>`;
-
-    await fs.writeFile(`${dir}/${jsFileName}`, jsCode);
-    await fs.writeFile(`${dir}/${cssFile}`, cssCode);
-    await fs.writeFile(outputHeadFile, outputHead);
-    await fs.writeFile(outputHeaderFile, outputHeader);
-    await fs.writeFile(outputFooterFile, outputFooter);
-    await fs.rm(inputFile);
   },
-}
-
-module.exports = () => fancyindexPlugin;
+};
+module.exports = () => cgitPlugin;
