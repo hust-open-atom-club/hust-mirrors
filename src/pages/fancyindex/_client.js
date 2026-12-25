@@ -103,14 +103,14 @@
     return theme;
   }
   var theme = getStoredTheme() || defaultMode;
-  var btn = document.querySelector(".navbar__items--right :nth-child(2) button")
+  document.querySelector(".navbar__toggle")?.remove();
+  var btn = document.querySelector(".navbar__items--right :nth-child(2) button");
+  if (!btn) return;
   btn.disabled = false;
   btn.style.cursor = "pointer";
   btn.addEventListener('click', () => {
     setTheme(theme == 'dark' ? 'light' : 'dark')
   })
-  /** remove nav toggle button */
-  document.querySelector(".navbar__toggle").remove()
 })();
 
 /** render HEADER.html and FOOTER.html */
