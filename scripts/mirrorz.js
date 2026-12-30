@@ -5,6 +5,153 @@ const githubPrefix = 'https://raw.githubusercontent.com/mirrorz-org/mirrorz-help
 
 /** @typedef {{title: string, items: [string, Record<string, string>][]}[]} Menus */
 
+const SAFE_IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/
+const FORBIDDEN_IDENTIFIERS = new Set([
+  '__proto__', 'constructor', 'prototype', 'eval', 'arguments',
+  'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default',
+  'delete', 'do', 'else', 'enum', 'export', 'extends', 'false', 'finally', 'for',
+  'function', 'if', 'import', 'in', 'instanceof', 'let', 'new', 'null', 'return',
+  'static', 'super', 'switch', 'this', 'throw', 'true', 'try', 'typeof', 'var',
+  'void', 'while', 'with', 'yield', 'await'
+])
+
+/**
+ * @param {string} name
+ * @param {string} source
+ * @param {string} field
+ */
+function assertSafeIdentifier(name, source, field) {
+  if (!SAFE_IDENTIFIER_RE.test(name) || FORBIDDEN_IDENTIFIERS.has(name)) {
+    throw new Error(`Invalid identifier ${JSON.stringify(name)} in ${source} at ${field}`)
+  }
+}
+
+/**
+ * @param {string} text
+ * @returns {string}
+ */
+function escapeTemplateLiteralSegment(text) {
+  return text
+    .replace(/\\/g, '\\\\')
+    .replace(/`/g, '\\`')
+    .replace(/\$\{/g, '\\${')
+}
+
+/**
+ * @param {any} node
+ * @param {string} source
+ * @param {string} field
+ * @returns {string}
+ */
+function extractStringLiteral(node, source, field) {
+  if (node && node.type === 'Literal' && typeof node.value === 'string') {
+    return node.value
+  }
+  if (node && node.type === 'TemplateLiteral' && Array.isArray(node.expressions) && node.expressions.length === 0 && node.quasis.length === 1) {
+    return node.quasis[0].value.cooked ?? node.quasis[0].value.raw
+  }
+  throw new Error(`Invalid CodeBlock menus in ${source} at ${field}: expected a string literal, got ${node?.type ?? 'unknown'}`)
+}
+
+/**
+ * @param {any} prop
+ * @param {string} source
+ * @param {string} field
+ * @returns {string}
+ */
+function extractPropertyKey(prop, source, field) {
+  if (!prop || prop.type !== 'Property' || prop.computed || prop.method || prop.shorthand) {
+    throw new Error(`Invalid CodeBlock menus in ${source} at ${field}: only static key-value properties are allowed`)
+  }
+  if (prop.key.type === 'Identifier') return prop.key.name
+  if (prop.key.type === 'Literal' && typeof prop.key.value === 'string') return prop.key.value
+  throw new Error(`Invalid CodeBlock menus in ${source} at ${field}: property key must be an identifier or string literal`)
+}
+
+/**
+ * Safely parse and validate a CodeBlock menus AST expression without eval().
+ * Expected shape: Array<{ title: string, items: Array<[string, Record<string, string>]> }>
+ * @param {any} expr
+ * @param {string} source
+ * @returns {Menus}
+ */
+function parseMenusExpression(expr, source) {
+  if (!expr || expr.type !== 'ArrayExpression') {
+    throw new Error(`Invalid CodeBlock menus in ${source} at menus: expected an array expression, got ${expr?.type ?? 'unknown'}`)
+  }
+  if (expr.elements.length > 26) {
+    throw new Error(`Invalid CodeBlock menus in ${source} at menus: at most 26 menus are supported`)
+  }
+
+  /** @type {Menus} */
+  const menus = []
+  for (let i = 0; i < expr.elements.length; i++) {
+    const menuField = `menus[${i}]`
+    const menuNode = expr.elements[i]
+    if (!menuNode || menuNode.type !== 'ObjectExpression') {
+      throw new Error(`Invalid CodeBlock menus in ${source} at ${menuField}: expected an object literal, got ${menuNode?.type ?? 'empty'}`)
+    }
+
+    /** @type {string | undefined} */
+    let title
+    /** @type {[string, Record<string, string>][] | undefined} */
+    let items
+
+    for (const prop of menuNode.properties) {
+      const key = extractPropertyKey(prop, source, menuField)
+      if (key === 'title') {
+        if (title !== undefined) throw new Error(`Invalid CodeBlock menus in ${source} at ${menuField}.title: duplicate property`)
+        title = extractStringLiteral(prop.value, source, `${menuField}.title`)
+        if (/[\r\n]/.test(title)) {
+          throw new Error(`Invalid CodeBlock menus in ${source} at ${menuField}.title: newlines are not allowed`)
+        }
+      } else if (key === 'items') {
+        if (items !== undefined) throw new Error(`Invalid CodeBlock menus in ${source} at ${menuField}.items: duplicate property`)
+        const itemsNode = prop.value
+        if (!itemsNode || itemsNode.type !== 'ArrayExpression') {
+          throw new Error(`Invalid CodeBlock menus in ${source} at ${menuField}.items: expected an array literal, got ${itemsNode?.type ?? 'unknown'}`)
+        }
+        items = []
+        for (let j = 0; j < itemsNode.elements.length; j++) {
+          const itemField = `${menuField}.items[${j}]`
+          const tupleNode = itemsNode.elements[j]
+          if (!tupleNode || tupleNode.type !== 'ArrayExpression' || tupleNode.elements.length !== 2) {
+            throw new Error(`Invalid CodeBlock menus in ${source} at ${itemField}: expected a [label, variables] 2-element array`)
+          }
+          const label = extractStringLiteral(tupleNode.elements[0], source, `${itemField}[0]`)
+          if (/[\r\n]/.test(label)) {
+            throw new Error(`Invalid CodeBlock menus in ${source} at ${itemField}[0]: newlines are not allowed`)
+          }
+          const varsNode = tupleNode.elements[1]
+          if (!varsNode || varsNode.type !== 'ObjectExpression') {
+            throw new Error(`Invalid CodeBlock menus in ${source} at ${itemField}[1]: expected an object literal, got ${varsNode?.type ?? 'empty'}`)
+          }
+          /** @type {Record<string, string>} */
+          const vars = Object.create(null)
+          for (const varProp of varsNode.properties) {
+            const varKey = extractPropertyKey(varProp, source, `${itemField}[1]`)
+            assertSafeIdentifier(varKey, source, `${itemField}[1].${varKey}`)
+            vars[varKey] = extractStringLiteral(varProp.value, source, `${itemField}[1].${varKey}`)
+          }
+          items.push([label, vars])
+        }
+      } else {
+        throw new Error(`Invalid CodeBlock menus in ${source} at ${menuField}.${key}: unexpected property`)
+      }
+    }
+
+    if (title === undefined) {
+      throw new Error(`Invalid CodeBlock menus in ${source} at ${menuField}.title: missing required property`)
+    }
+    if (items === undefined) {
+      throw new Error(`Invalid CodeBlock menus in ${source} at ${menuField}.items: missing required property`)
+    }
+    menus.push({ title, items })
+  }
+  return menus
+}
+
+
 /**
  * @param {string} doc
  * @returns {Promise<string>}
@@ -74,7 +221,7 @@ function generateMenu(menus, hasSudo = false) {
 
         for (let key in obj) {
           collection.add(key)
-          code += `${key} = "${obj[key]}"; `
+          code += `${key} = ${JSON.stringify(obj[key])}; `
         }
         code += `}\n`
 
@@ -115,19 +262,28 @@ function transformContent(raw, mirrorName) {
       }
       return undefined
     }
-    return line.replace(/\{\{(.+?)\}\}/g, (_, match) => {
+    let out = ''
+    let lastIndex = 0
+    const placeholderRe = /\{\{(.+?)\}\}/g
+    let m
+    while ((m = placeholderRe.exec(line)) !== null) {
+      out += escapeTemplateLiteralSegment(line.slice(lastIndex, m.index))
+      const match = m[1]
       if (match === 'sudo') {
         sudo = true
+        out += '${sudo}'
+      } else if (match === 'http_protocol') {
+        out += '${_http}://'
+      } else if (match === 'mirror') {
+        out += '${_domain}/' + escapeTemplateLiteralSegment(mirrorName)
+      } else {
+        assertSafeIdentifier(match, mirrorName, 'content placeholder')
+        out += `\${${match}}`
       }
-      if (match === 'http_protocol') {
-        return '${_http}://'
-      }
-      if (match === 'mirror') {
-        return '${_domain}/' + mirrorName
-      }
-
-      return `\${${match}}`
-    })
+      lastIndex = placeholderRe.lastIndex
+    }
+    out += escapeTemplateLiteralSegment(line.slice(lastIndex))
+    return out
   })
   let isStart = false, isEnd = false;
   let content = result.reduce((/** @type {string} */ acc, line) => {
@@ -144,9 +300,7 @@ function transformContent(raw, mirrorName) {
     }
   }, "");
 
-  content = content.replace(/\\/g, "\\\\") // escape the backslash
-  // TODO: escape other special characters
-  //
+  // Literal segments are already escaped for template literals in-place.
   return {
     content: content,
     lang,
@@ -190,12 +344,14 @@ function transformJSX(jsxContent, mirrorName) {
           throw new Error('CodeBlock menus must be a JSX expression');
         }
         const expression = /** @type {import('acorn').Node} */ (attr.value.expression);
-        // TODO: use safe eval
-        menus = eval(jsxContent.substring(expression.start, expression.end))
+        menus = parseMenusExpression(expression, mirrorName)
       }
       if (attr.name.name === 'filepath') {
         if (attr.value?.type !== 'Literal' || typeof attr.value.value !== 'string') {
-          throw new Error('CodeBlock filepath must be a string');
+          throw new Error(`CodeBlock filepath must be a string in ${mirrorName}`);
+        }
+        if (/[\r\n]/.test(attr.value.value)) {
+          throw new Error(`CodeBlock filepath cannot contain newlines in ${mirrorName}`);
         }
         filepath = attr.value.value
       }
@@ -205,7 +361,7 @@ function transformJSX(jsxContent, mirrorName) {
 
   let ret = "";
 
-  ret += "```" + lang + " varcode" + (filepath ? ` title="${filepath}"` : '') + "\n"
+  ret += "```" + lang + " varcode" + (filepath ? ` title=${JSON.stringify(filepath)}` : '') + "\n"
   ret += generateMenu(menus, hasSudo)
   ret += content
   ret += "```"

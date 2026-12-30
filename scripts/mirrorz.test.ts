@@ -23,4 +23,68 @@ describe('MirrorZ transformations', () => {
   it.each(['menus="invalid"', 'filepath={false}'])('rejects invalid attributes: %s', (attribute) => {
     expect(() => transformJSX(`<CodeBlock ${attribute}>\ncode\n</CodeBlock>`, 'ubuntu')).toThrow(/CodeBlock/);
   });
+
+  it('rejects code execution and non-data expressions in menus without executing them', () => {
+    let executed = false;
+    (globalThis as Record<string, unknown>).__mirrorzEvalSentinel = () => {
+      executed = true;
+      return 'pwned';
+    };
+    try {
+      expect(() => transformJSX(
+        '<CodeBlock menus={[{title: globalThis.__mirrorzEvalSentinel(), items: []}]}>\n```sh\necho ok\n```\n</CodeBlock>',
+        'ubuntu'
+      )).toThrow(/ubuntu.*menus/i);
+      expect(executed).toBe(false);
+
+      expect(() => transformJSX(
+        '<CodeBlock menus={[{title: "V", items: [["A", {v: process.cwd()}]]}]}>\n```sh\necho ok\n```\n</CodeBlock>',
+        'debian'
+      )).toThrow(/debian.*menus/i);
+
+      expect(() => transformJSX(
+        '<CodeBlock menus={[{title: "V", items: [["A", {v: obj.prop}]]}]}>\n```sh\necho ok\n```\n</CodeBlock>',
+        'arch'
+      )).toThrow(/arch.*menus/i);
+    } finally {
+      delete (globalThis as Record<string, unknown>).__mirrorzEvalSentinel;
+    }
+  });
+
+  it('rejects malformed menu structures, disallowed fields, and unsafe keys', () => {
+    expect(() => transformJSX(
+      '<CodeBlock menus={[{title: "V", extra: "bad", items: []}]}>\n```sh\necho ok\n```\n</CodeBlock>',
+      'ubuntu'
+    )).toThrow(/ubuntu.*menus/i);
+
+    expect(() => transformJSX(
+      '<CodeBlock menus={[{title: "V", items: [["A", {"__proto__": "x"}]]}]}>\n```sh\necho ok\n```\n</CodeBlock>',
+      'ubuntu'
+    )).toThrow(/ubuntu.*menus/i);
+
+    expect(() => transformJSX(
+      '<CodeBlock menus={[{title: "V", items: [["A", {v: {nested: "x"}}]]}]}>\n```sh\necho ok\n```\n</CodeBlock>',
+      'ubuntu'
+    )).toThrow(/ubuntu.*menus/i);
+  });
+
+  it('escapes backticks, template interpolations, quotes, and backslashes in content and menus', () => {
+    const res = transformContent(
+      '```sh\necho `whoami` ${HOME} "hi" \\path {{version}}\n```',
+      'ubuntu'
+    );
+    expect(res.content).toBe('echo \\`whoami\\` \\${HOME} "hi" \\\\path ${version}\n');
+
+    const jsxOut = transformJSX(
+      '<CodeBlock menus={[{title: "V", items: [["A", {v: \'a"b\\\\c\'}]]}]}>\n```sh\necho `cmd` ${INJECT} {{v}}\n```\n</CodeBlock>',
+      'ubuntu'
+    );
+    expect(jsxOut).toContain('v = "a\\"b\\\\c";');
+    expect(jsxOut).toContain('echo \\`cmd\\` \\${INJECT} ${v}');
+  });
+
+  it('rejects invalid template placeholders in content', () => {
+    expect(() => transformContent('```sh\n{{process.exit(1)}}\n```', 'ubuntu'))
+      .toThrow(/ubuntu/i);
+  });
 });
